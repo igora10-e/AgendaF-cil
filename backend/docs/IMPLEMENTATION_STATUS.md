@@ -85,3 +85,12 @@ Resultados reais desta rodada:
 - Produção: HTTPS, `PUBLIC_URL`, `CORS_ORIGINS` com o domínio do frontend, `TRUST_PROXY`, backups agendados, armazenamento de objetos para uploads (apenas interface), rate limit distribuído se houver várias instâncias.
 ### Pendências técnicas (ver riscos residuais em `docs/SECURITY_REVIEW.md`)
 Convite com aceite para membros de empresa; reautenticação recente para vincular Google; cota/limpeza de uploads, antivírus e EXIF; paginação SQL do `/api/explore` legado; busca geográfica (apenas preparada); MFA/CAPTCHA.
+
+## Continuidade web — 28/11/2026
+
+- Frontend integrado aos fluxos v1 de autenticação, cliente, prestador, comunicação e administração; ver `../../ACOMPANHAMENTO.md`.
+- Migração aditiva 002 vincula agendamento a orçamento aceito, evita duplicidade de receita/reputação/avaliação e sincroniza conclusão/cancelamento. Detalhes em `flows/booking.md`.
+- `FRONTEND_URL` define a origem dos links de autenticação por e-mail; o padrão anterior via `PUBLIC_URL` continua compatível. CORS de desenvolvimento inclui a porta 3001.
+- Suíte desta continuidade em PGlite: **118/118**. Lint limpo. Documentação regenerada: **173 operações, 81 códigos de erro**.
+- Migração 002 **não aplicada nem validada no banco PostgreSQL habitual**, cuja conexão foi recusada. Os resultados PostgreSQL/Docker das seções anteriores são históricos e não abrangem esta migração.
+- Preparação de produção e limites de verificação desta sessão em `../../IMPLANTACAO.md` e `../../ACOMPANHAMENTO.md`.

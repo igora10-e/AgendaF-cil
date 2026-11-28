@@ -21,3 +21,5 @@ npm-debug.log*
 # Backups locais
 README-backup-local.md
 README-local-original.md
+backups/
+test-artifacts/

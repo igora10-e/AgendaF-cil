@@ -1,0 +1,13 @@
+{$DOMAIN} {
+  encode zstd gzip
+  header {
+    Strict-Transport-Security "max-age=31536000"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "no-referrer"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    -Server
+  }
+  # Apenas o frontend está atrás do proxy. API e banco não publicam portas.
+  reverse_proxy frontend:3001
+}
