@@ -55,6 +55,7 @@ export function appointmentView(row, { includeClientContact = false } = {}) {
   return {
     id: row.id,
     providerId: row.provider_id,
+    contractId: row.contract_id ?? null,
     agendaId: row.agenda_id,
     startsAt: new Date(row.starts_at).toISOString(),
     endsAt: new Date(row.ends_at).toISOString(),

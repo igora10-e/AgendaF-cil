@@ -6328,6 +6328,12 @@
                     "minimum": 1,
                     "maximum": 9007199254740991
                   },
+                  "contractId": {
+                    "description": "Contrato de orçamento aceito do cliente e prestador; obrigatório para serviços sob orçamento",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
                   "agendaId": {
                     "type": "integer",
                     "minimum": 1,

@@ -173,7 +173,13 @@ export const fetchAppointment = (q, id, { providerId = null, lock = false } = {}
 /**
  * Cria um agendamento. `contact` = {name,email,phone}. `status` opcional (padrão: auto_approve).
  */
-export async function createAppointment(t, ctx, { provider, agendaId, contact, serviceIds, start: rawStart, notes = '', source = 'online', customerUserId = null, actorUserId = null, status, minNoticeMs }) {
+export async function createAppointment(t, ctx, { provider, agendaId, contact, serviceIds, start: rawStart, notes = '', source = 'online', customerUserId = null, actorUserId = null, status, minNoticeMs, contractId = null }) {
+  let contract;
+  if (contractId) {
+    contract = await t.one('SELECT * FROM contracts WHERE id=$1 AND provider_id=$2 AND customer_user_id=$3 FOR UPDATE', [contractId, provider.id, customerUserId]);
+    if (!contract) throw new HttpError(404, 'Contrato não encontrado.', 'NOT_FOUND');
+    if (!['awarded', 'in_progress'].includes(contract.status)) throw new HttpError(409, 'Este contrato não está disponível para agendamento.', 'INVALID_TRANSITION');
+  }
   const agenda = await lockAgenda(t, agendaId, provider.id);
   const selected = await pickServices(t, provider.id, serviceIds);
   const start = validateStart(ctx, rawStart, { minNoticeMs });
@@ -191,12 +197,13 @@ export async function createAppointment(t, ctx, { provider, agendaId, contact, s
   try {
     ({ id } = await t.one(
       `INSERT INTO appointments(provider_id, agenda_id, client_id, customer_user_id, starts_at, ends_at, services, total_cents,
-         status, token, notes, source, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13) RETURNING id`,
-      [provider.id, agenda.id, clientId, customerUserId, start, end, JSON.stringify(snapshot), selected.reduce((s, x) => s + (x.price_cents ?? 0), 0), finalStatus, randomToken(), notes, source, ctx.now()],
+         status, token, notes, source, created_at, updated_at, contract_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14) RETURNING id`,
+      [provider.id, agenda.id, clientId, customerUserId, start, end, JSON.stringify(snapshot), contract?.price_cents ?? selected.reduce((s, x) => s + (x.price_cents ?? 0), 0), finalStatus, randomToken(), notes, source, ctx.now(), contractId],
     ));
   } catch (error) {
     if (isExclusionViolation(error)) throw new HttpError(409, SLOT_BUSY, 'SLOT_UNAVAILABLE');
+    if (isUniqueViolation(error, 'appointments_active_contract_key')) throw new HttpError(409, 'Este contrato já possui um agendamento. Reagende ou cancele o atual.', 'CONTRACT_ALREADY_SCHEDULED');
     throw error;
   }
   await recordStatus(t, ctx, 'appointment', id, null, finalStatus, actorUserId ?? customerUserId, `Criado (${source})`);
@@ -206,6 +213,7 @@ export async function createAppointment(t, ctx, { provider, agendaId, contact, s
 }
 
 async function onCompleted(t, ctx, row, _actorUserId) {
+  if (row.contract_id) return; // A conclusão/receita pertence ao contrato, nunca é contabilizada duas vezes.
   await t.query(
     `INSERT INTO financial_entries(provider_id, appointment_id, description, amount_cents, source, created_at)
      VALUES ($1,$2,$3,$4,'appointment',$5) ON CONFLICT (appointment_id) DO NOTHING`,
@@ -218,6 +226,7 @@ async function onCompleted(t, ctx, row, _actorUserId) {
 export async function changeStatus(t, ctx, id, status, { providerId = null, actorUserId = null, reason = '' } = {}) {
   const row = await fetchAppointment(t, id, { providerId, lock: true });
   if (!row) throw new HttpError(404, 'Reserva não encontrada.', 'NOT_FOUND');
+  if (status === 'completed' && row.contract_id) throw new HttpError(409, 'Conclua o serviço pela página do contrato vinculado.', 'CONTRACT_COMPLETION_REQUIRED');
   if (!TRANSITIONS[row.status]?.includes(status)) throw new HttpError(409, 'Esta transição de status não é permitida.', 'INVALID_TRANSITION');
   const current = ctx.now();
   if (status === 'completed' && new Date(row.ends_at) > current) throw new HttpError(422, 'Conclua o atendimento apenas após o horário de término.', 'TOO_EARLY');

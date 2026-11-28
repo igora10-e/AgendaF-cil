@@ -39,7 +39,7 @@ export function createFinanceService(ctx) {
     await db.query(
       `INSERT INTO financial_entries(provider_id, appointment_id, description, amount_cents, status, source, created_at)
        SELECT a.provider_id, a.id, 'Atendimento #' || a.id, a.total_cents, 'pending', 'appointment', $2
-       FROM appointments a WHERE a.provider_id=$1 AND a.status='completed' ON CONFLICT (appointment_id) DO NOTHING`,
+       FROM appointments a WHERE a.provider_id=$1 AND a.status='completed' AND a.contract_id IS NULL ON CONFLICT (appointment_id) DO NOTHING`,
       [providerId, ctx.now()],
     );
     await db.query(
@@ -117,7 +117,7 @@ export function createFinanceService(ctx) {
       const prevStart = new Date(p.startAt.getTime() - p.days * DAY);
       const previous = aggregate(await rows(providerId, prevStart, p.startAt));
       const cancelled = await db.one(
-        `SELECT (SELECT count(*) FROM appointments WHERE provider_id=$1 AND status='cancelled' AND starts_at >= $2 AND starts_at < $3)::int
+        `SELECT (SELECT count(*) FROM appointments WHERE provider_id=$1 AND status='cancelled' AND contract_id IS NULL AND starts_at >= $2 AND starts_at < $3)::int
               + (SELECT count(*) FROM contracts WHERE provider_id=$1 AND status='cancelled' AND cancelled_at >= $2 AND cancelled_at < $3)::int AS n,
                 (SELECT count(*) FROM appointments WHERE provider_id=$1 AND status='absent' AND starts_at >= $2 AND starts_at < $3)::int AS absent`,
         [providerId, p.startAt, p.endAt],

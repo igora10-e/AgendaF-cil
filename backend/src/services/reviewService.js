@@ -15,7 +15,7 @@ export function createReviewService(ctx) {
       return db.tx(async (t) => {
         const source = data.appointmentId
           ? await t.one(
-              `SELECT provider_id FROM appointments WHERE id=$1 AND customer_user_id=$2 AND status='completed'`,
+              `SELECT provider_id FROM appointments WHERE id=$1 AND customer_user_id=$2 AND status='completed' AND contract_id IS NULL`,
               [data.appointmentId, user.id],
             )
           : await t.one(

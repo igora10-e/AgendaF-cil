@@ -339,7 +339,7 @@ export function createAdminService(ctx) {
                 (SELECT count(*)::int FROM providers WHERE kind='company') AS companies,
                 (SELECT count(*)::int FROM service_requests) AS requests,
                 (SELECT count(*)::int FROM appointments) AS appointments,
-                ((SELECT count(*) FROM appointments WHERE status='completed') + (SELECT count(*) FROM contracts WHERE status='completed'))::int AS "completedServices"`,
+                ((SELECT count(*) FROM appointments WHERE status='completed' AND contract_id IS NULL) + (SELECT count(*) FROM contracts WHERE status='completed'))::int AS "completedServices"`,
       );
       const from = query.from ?? new Date(ctx.now().getTime() - 90 * 86_400_000).toISOString();
       const to = query.to ?? ctx.now().toISOString();

@@ -18,6 +18,7 @@ const schema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: int(8000, 0, 65535),
   PUBLIC_URL: z.string().url().optional(),
+  FRONTEND_URL: z.string().url().optional(),
   DATABASE_URL: z.string().optional(),
   DATABASE_SSL: bool(false),
   DATABASE_POOL_MAX: int(10, 1, 100),
@@ -59,6 +60,8 @@ export function loadConfig(env = process.env) {
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://localhost:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3001',
     'http://localhost:8000',
     'http://127.0.0.1:8000',
   ];
@@ -70,6 +73,7 @@ export function loadConfig(env = process.env) {
   if (production) {
     if (!e.DATABASE_URL) throw new Error('DATABASE_URL é obrigatório em produção.');
     if (!publicUrl.startsWith('https://')) throw new Error('PUBLIC_URL deve usar HTTPS em produção.');
+    if (e.FRONTEND_URL && !e.FRONTEND_URL.startsWith('https://')) throw new Error('FRONTEND_URL deve usar HTTPS em produção.');
     if (corsOrigins.includes('*')) throw new Error('CORS_ORIGINS não pode conter "*" em produção.');
     if (e.SMTP_HOST && !e.SMTP_FROM) throw new Error('SMTP_FROM é obrigatório quando SMTP_HOST é definido.');
   }
@@ -81,6 +85,7 @@ export function loadConfig(env = process.env) {
     host: e.HOST,
     port: e.PORT,
     publicUrl,
+    frontendUrl: (e.FRONTEND_URL ?? publicUrl).replace(/\/$/, ''),
     databaseUrl: e.DATABASE_URL ?? 'postgres://agenda:agenda@127.0.0.1:5432/agendafacil',
     databaseSsl: e.DATABASE_SSL,
     databasePoolMax: e.DATABASE_POOL_MAX,

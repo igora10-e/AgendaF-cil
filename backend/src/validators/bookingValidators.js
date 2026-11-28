@@ -39,6 +39,7 @@ export const slotsQuery = z.object({
 export const bookBody = z
   .object({
     providerId: id,
+    contractId: id.optional().describe('Contrato de orçamento aceito do cliente e prestador; obrigatório para serviços sob orçamento'),
     agendaId: id.optional(),
     serviceIds,
     startsAt: isoDateTime.describe('Início (ISO 8601 com fuso), alinhado a 15 min'),

@@ -105,6 +105,17 @@ Rotas em `/api/v1`. Cliente autenticado (cookie + `X-CSRF-Token`, ou `Authorizat
 Criação/reagendamento/atribuição travam a agenda (`SELECT … FOR UPDATE`) e a constraint `appointments_no_overlap` impede sobreposição no banco.
 Terceiros recebem 404 (não revelam existência). Job de lembretes (5 min) envia e-mail 24h antes, uma vez por atendimento.
 
+## Agendar um orçamento aceito
+
+O marketplace web usa solicitação → proposta → aceite → contrato → agenda. `POST /appointments` aceita `contractId` opcional, obrigatório se houver serviço com `priceType: quote`. O contrato deve pertencer ao cliente autenticado e ao prestador selecionado e estar `awarded` ou `in_progress`.
+
+- O agendamento recebe o valor negociado no contrato e retorna `contractId`; os serviços selecionados definem a duração e o horário.
+- Há no máximo um agendamento não cancelado por contrato, protegido por índice único (`CONTRACT_ALREADY_SCHEDULED`, 409). Cancelar o horário permite marcar outro.
+- O prestador conclui pela rota do **contrato**. Com horário vinculado, a conclusão exige atendimento confirmado e horário de término atingido; sincroniza o agendamento e registra histórico na mesma transação.
+- Concluir diretamente o agendamento vinculado responde 409 `CONTRACT_COMPLETION_REQUIRED`. Receita, reputação e avaliação são contabilizadas somente pelo contrato.
+- Cancelar o contrato cancela seu agendamento pendente/confirmado. Agendar serviço sob orçamento sem contrato responde 422 `QUOTE_REQUIRES_CONTRACT`.
+- A migração `002_contract_appointments.sql` não altera dados anteriores. APIs legadas e agendamentos sem vínculo continuam disponíveis para compatibilidade.
+
 ---
 
 ## Catálogo: perfis, equipe, serviços, busca e favoritos
@@ -333,6 +344,8 @@ Produção: a interface `put/get/delete/exists` (`src/utils/storage.js`) permite
 | `CATEGORY_IN_USE` | 409 — categoria possui vínculos |
 | `CLIENT_CONTACT_CONFLICT` |  |
 | `CONFLICT` |  |
+| `CONTRACT_ALREADY_SCHEDULED` |  |
+| `CONTRACT_COMPLETION_REQUIRED` |  |
 | `CSRF_INVALID` | 403 — cabeçalho `X-CSRF-Token` ausente/diferente do cookie |
 | `DELETION_ALREADY_REQUESTED` | 409 — exclusão já solicitada |
 | `EMPTY_FILE` |  |
@@ -376,6 +389,7 @@ Produção: a interface `put/get/delete/exists` (`src/utils/storage.js`) permite
 | `PROVIDER_EXISTS` |  |
 | `PROVIDER_INACTIVE` |  |
 | `PROVIDER_SUSPENDED` |  |
+| `QUOTE_REQUIRES_CONTRACT` |  |
 | `RATE_LIMITED` | 429 — respeite `Retry-After` |
 | `REPORT_EXISTS` |  |
 | `REQUEST_CLOSED` |  |
@@ -1493,6 +1507,7 @@ Contato = dados da conta. Status inicial `confirmed` (aprovação automática) o
 | Campo | Tipo | Obrigatório | Regras |
 |---|---|---|---|
 | `providerId` | integer | sim | 1 a 9007199254740991 |
+| `contractId` | integer | não | 1 a 9007199254740991; Contrato de orçamento aceito do cliente e prestador; obrigatório para serviços sob orçamento |
 | `agendaId` | integer | não | 1 a 9007199254740991 |
 | `serviceIds` | integer[] | sim | itens 1–10 |
 | `startsAt` | string | sim | formato date-time; padrão `^(?:(?:\d\d[2468][048]\|\d\d[13579][26]\|\d\d0[48]\|[02468][048]00\|[13579][26]00)-02-29\|\d{4}-(?:(?:0[13578]\|1[02])-(?:0[1-9]\|[12]\d\|3[01])\|(?:0[469]\|11)-(?:0[1-9]\|[12]\d\|30)\|(?:02)-(?:0[1-9]\|1\d\|2[0-8])))T(?:(?:[01]\d\|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z\|([+-](?:[01]\d\|2[0-3]):[0-5]\d)))$`; Início (ISO 8601 com fuso), alinhado a 15 min |

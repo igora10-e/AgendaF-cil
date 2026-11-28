@@ -18,7 +18,7 @@ export async function recomputeRating(q, providerId) {
 export async function recomputeCompleted(q, providerId) {
   await q.query(
     `UPDATE providers SET completed_count = (
-        (SELECT count(*) FROM appointments WHERE provider_id=$1 AND status='completed') +
+        (SELECT count(*) FROM appointments WHERE provider_id=$1 AND status='completed' AND contract_id IS NULL) +
         (SELECT count(*) FROM contracts WHERE provider_id=$1 AND status='completed'))::int
      WHERE id=$1`,
     [providerId],

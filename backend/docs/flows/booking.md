@@ -30,3 +30,14 @@ Rotas em `/api/v1`. Cliente autenticado (cookie + `X-CSRF-Token`, ou `Authorizat
 ## Garantias
 Criação/reagendamento/atribuição travam a agenda (`SELECT … FOR UPDATE`) e a constraint `appointments_no_overlap` impede sobreposição no banco.
 Terceiros recebem 404 (não revelam existência). Job de lembretes (5 min) envia e-mail 24h antes, uma vez por atendimento.
+
+## Agendar um orçamento aceito
+
+O marketplace web usa solicitação → proposta → aceite → contrato → agenda. `POST /appointments` aceita `contractId` opcional, obrigatório se houver serviço com `priceType: quote`. O contrato deve pertencer ao cliente autenticado e ao prestador selecionado e estar `awarded` ou `in_progress`.
+
+- O agendamento recebe o valor negociado no contrato e retorna `contractId`; os serviços selecionados definem a duração e o horário.
+- Há no máximo um agendamento não cancelado por contrato, protegido por índice único (`CONTRACT_ALREADY_SCHEDULED`, 409). Cancelar o horário permite marcar outro.
+- O prestador conclui pela rota do **contrato**. Com horário vinculado, a conclusão exige atendimento confirmado e horário de término atingido; sincroniza o agendamento e registra histórico na mesma transação.
+- Concluir diretamente o agendamento vinculado responde 409 `CONTRACT_COMPLETION_REQUIRED`. Receita, reputação e avaliação são contabilizadas somente pelo contrato.
+- Cancelar o contrato cancela seu agendamento pendente/confirmado. Agendar serviço sob orçamento sem contrato responde 422 `QUOTE_REQUIRES_CONTRACT`.
+- A migração `002_contract_appointments.sql` não altera dados anteriores. APIs legadas e agendamentos sem vínculo continuam disponíveis para compatibilidade.

@@ -78,7 +78,7 @@ export function createAuthService(ctx) {
     return row;
   }
 
-  const link = (path, raw) => `${config.publicUrl}${path}/${raw}`;
+  const link = (path, raw) => `${config.frontendUrl}${path}/${raw}`;
 
   async function sendVerification(q, user) {
     const raw = await issueToken(q, user.id, 'email_verify');

@@ -72,7 +72,9 @@ export function createAppointmentService(ctx) {
         const phone = body.phone ?? user.phone;
         if (!phone) throw new HttpError(422, [{ field: 'body.phone', message: 'Informe um telefone de contato.' }], 'VALIDATION_ERROR');
         const agenda = await agendaFor(t, provider, body.agendaId);
-        const row = await createAppointment(t, ctx, { provider, agendaId: agenda.id, contact: { name: user.name, email: user.email, phone }, serviceIds: body.serviceIds, start: body.startsAt, notes: body.notes, source: 'online', customerUserId: user.id });
+        if (!body.contractId && await t.one("SELECT 1 FROM services WHERE id=ANY($1::bigint[]) AND provider_id=$2 AND price_type='quote'", [body.serviceIds, provider.id]))
+          throw new HttpError(422, 'Aceite uma proposta antes de agendar um serviço sob orçamento.', 'QUOTE_REQUIRES_CONTRACT');
+        const row = await createAppointment(t, ctx, { provider, agendaId: agenda.id, contact: { name: user.name, email: user.email, phone }, serviceIds: body.serviceIds, start: body.startsAt, notes: body.notes, source: 'online', customerUserId: user.id, contractId: body.contractId });
         return appointmentView(row);
       }),
 

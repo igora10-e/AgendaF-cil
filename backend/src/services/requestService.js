@@ -423,8 +423,17 @@ export function createRequestService(ctx) {
         const target = { start: 'in_progress', complete: 'completed', cancel: 'cancelled' }[action];
         if (action === 'cancel' && !contract.is_customer && !asProvider)
           throw new HttpError(403, 'Você não pode cancelar este contrato.', 'FORBIDDEN');
+        const appointment = await t.one("SELECT id, status, ends_at FROM appointments WHERE contract_id=$1 AND status<>'cancelled' FOR UPDATE", [id]);
+        if (action === 'complete' && appointment && appointment.status !== 'completed') {
+          if (new Date(appointment.ends_at) > ctx.now()) throw new HttpError(422, 'Conclua o serviço após o horário de término do atendimento.', 'TOO_EARLY');
+          if (appointment.status !== 'confirmed') throw new HttpError(409, 'O atendimento vinculado precisa estar confirmado para concluir o serviço.', 'INVALID_TRANSITION');
+        }
         await transition(t, ctx, 'contract', contract, target, user.id, reason);
         await transition(t, ctx, 'request', request, target, user.id, `contrato ${target}`);
+        if (appointment && ['pending', 'confirmed'].includes(appointment.status) && ['complete', 'cancel'].includes(action)) {
+          await t.query('UPDATE appointments SET status=$2, cancel_reason=CASE WHEN $2=\'cancelled\' THEN $3 ELSE cancel_reason END, updated_at=$4 WHERE id=$1', [appointment.id, target, reason, ctx.now()]);
+          await addHistory(t, ctx, 'appointment', appointment.id, appointment.status, target, user.id, `Contrato #${id}: ${reason || target}`);
+        }
         const labels = { in_progress: 'iniciado', completed: 'concluído', cancelled: 'cancelado' };
         const notice = {
           type: `contract.${target}`,
