@@ -1,16 +1,13 @@
-/** Read local notification and recovery messages from the trusted server. */
-import { openDatabase } from './config/database.js';
-import { config } from './config/env.js';
+/** Lê as últimas mensagens da caixa de saída (outbox) do PostgreSQL. Uso: npm run outbox */
+import { getConfig } from './config/env.js';
+import { createDatabase } from './database/index.js';
 
-const db = openDatabase(config.databasePath);
+const config = getConfig();
+const db = await createDatabase({ url: config.databaseUrl, ssl: config.databaseSsl, max: 1 });
 try {
-  for (const n of db
-    .prepare('SELECT recipient,subject,body,status FROM notifications ORDER BY id DESC LIMIT 20')
-    .all()) {
-    console.log(
-      `\nPara: ${n.recipient}\nAssunto: ${n.subject}\nEstado: ${n.status}\n\n${n.body}\n`,
-    );
+  for (const n of await db.many('SELECT recipient, subject, body, status FROM outbox ORDER BY id DESC LIMIT 20')) {
+    console.log(`\nPara: ${n.recipient}\nAssunto: ${n.subject}\nEstado: ${n.status}\n\n${n.body}\n`);
   }
 } finally {
-  db.close();
+  await db.close();
 }

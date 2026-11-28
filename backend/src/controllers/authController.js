@@ -1,232 +1,100 @@
-import bcrypt from 'bcryptjs';
-import { transaction } from '../config/database.js';
-import { HttpError } from '../config/errors.js';
-import { digest, now, randomToken, stamp } from '../config/time.js';
-import {
-  validateClientRegister,
-  validateLogin,
-  validateRecovery,
-  validateRegister,
-  validateReset,
-} from '../config/validation.js';
-import { cookie, requireClient, requireProfessional, safeClient } from '../models/auth.js';
-import { defaultSchedule, professional } from '../models/booking.js';
+import { randomBytes } from 'node:crypto';
+import { CSRF_COOKIE, SESSION_COOKIE, cookieOptions } from '../middlewares/security.js';
 
-const lifetime = 7 * 24 * 60 * 60 * 1000;
+export function createAuthController(ctx, service) {
+  const meta = (req) => ({ req, ip: req.ip, userAgent: req.get('User-Agent') });
 
-function cookieOptions() {
-  return {
-    httpOnly: true,
-    secure: process.env.ENVIRONMENT === 'production',
-    sameSite: 'strict',
-    path: '/',
-  };
-}
-
-function uniqueConstraint(error) {
-  return (
-    error?.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
-    error?.errcode === 2067 ||
-    /UNIQUE constraint failed/.test(error?.message || '')
-  );
-}
-
-function createSession(db, table, id, clock) {
-  const token = randomToken();
-  const current = now(clock);
-  // The table is selected internally, never from a request parameter.
-  db.prepare(`INSERT INTO ${table} VALUES(?,?,?)`).run(
-    digest(token),
-    id,
-    stamp(new Date(current.getTime() + lifetime)),
-  );
-  db.prepare(`DELETE FROM ${table} WHERE expires<?`).run(stamp(current));
-  return token;
-}
-
-function respondWithSession(res, name, token, payload, status = 200) {
-  res.cookie(name, token, { ...cookieOptions(), maxAge: lifetime });
-  return res.status(status).json(payload);
-}
-
-async function validPassword(password, hash) {
-  if (Buffer.byteLength(password, 'utf8') > 72) return false;
-  try {
-    return await bcrypt.compare(password, hash);
-  } catch {
-    return false;
+  /** Define cookies de sessão e CSRF; o token só vai no corpo para clientes mobile. */
+  function startSession(req, res, { user, session }, clientType, status = 200) {
+    const csrfToken = randomBytes(24).toString('base64url');
+    const maxAge = ctx.config.sessionTtlMs;
+    res.cookie(SESSION_COOKIE, session.token, { ...cookieOptions(ctx.config), maxAge });
+    res.cookie(CSRF_COOKIE, csrfToken, { ...cookieOptions(ctx.config), httpOnly: false, maxAge });
+    res.status(status);
+    return {
+      user,
+      csrfToken,
+      expiresAt: session.expiresAt,
+      ...(clientType === 'mobile' ? { token: session.token } : {}),
+    };
   }
-}
 
-export function createAuthController({
-  db,
-  clock,
-  publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:8000',
-}) {
+  const clearCookies = (res) => {
+    res.clearCookie(SESSION_COOKIE, cookieOptions(ctx.config));
+    res.clearCookie(CSRF_COOKIE, { ...cookieOptions(ctx.config), httpOnly: false });
+  };
+
   return {
-    async register(req, res) {
-      const data = validateRegister(req.body);
-      const hash = await bcrypt.hash(data.password, 12);
-      const result = transaction(db, () => {
-        let id;
-        try {
-          id = Number(
-            db
-              .prepare(
-                'INSERT INTO professionals(name,email,password,phone,slug,business,schedule) VALUES(?,?,?,?,?,?,?)',
-              )
-              .run(
-                data.name,
-                data.email,
-                hash,
-                data.phone,
-                data.slug,
-                data.business,
-                JSON.stringify(defaultSchedule()),
-              ).lastInsertRowid,
-          );
-        } catch (error) {
-          if (uniqueConstraint(error))
-            throw new HttpError(409, 'E-mail ou link personalizado já cadastrado.');
-          throw error;
-        }
-        const token = createSession(db, 'sessions', id, clock);
-        const payload = professional(db.prepare('SELECT * FROM professionals WHERE id=?').get(id));
-        return { token, payload };
-      });
-      return respondWithSession(res, 'agenda_session', result.token, result.payload, 201);
+    register: async (req, res) => {
+      res.status(202);
+      return service.register(req.valid.body, meta(req));
     },
-
-    async login(req, res) {
-      const data = validateLogin(req.body);
-      const row = db.prepare('SELECT * FROM professionals WHERE email=?').get(data.email);
-      if (!row || !(await validPassword(data.password, row.password)))
-        throw new HttpError(401, 'E-mail ou senha incorretos.');
-      const result = transaction(db, () => {
-        const current = db.prepare('SELECT * FROM professionals WHERE id=?').get(row.id);
-        if (!current || current.password !== row.password)
-          throw new HttpError(401, 'E-mail ou senha incorretos.');
-        return {
-          token: createSession(db, 'sessions', current.id, clock),
-          payload: professional(current),
-        };
-      });
-      return respondWithSession(res, 'agenda_session', result.token, result.payload);
+    login: async (req, res) => {
+      const { clientType, ...credentials } = req.valid.body;
+      return startSession(req, res, await service.login(credentials, meta(req)), clientType);
     },
-
-    me(req, res) {
-      return res.json(professional(requireProfessional(db, req)));
+    logout: async (req, res) => {
+      await service.logout(req.auth.session.id, meta(req));
+      clearCookies(res);
+      return { ok: true };
     },
-
-    logout(req, res) {
-      transaction(db, () =>
-        db.prepare('DELETE FROM sessions WHERE token=?').run(digest(cookie(req, 'agenda_session'))),
-      );
-      res.clearCookie('agenda_session', cookieOptions());
-      return res.json({ ok: true });
+    logoutAll: async (req, res) => {
+      const result = await service.logoutAll(req.auth.user.id, meta(req));
+      clearCookies(res);
+      return result;
     },
-
-    async registerClient(req, res) {
-      const data = validateClientRegister(req.body);
-      const hash = await bcrypt.hash(data.password, 12);
-      const result = transaction(db, () => {
-        let id;
-        try {
-          id = Number(
-            db
-              .prepare('INSERT INTO client_accounts(name,email,phone,password) VALUES(?,?,?,?)')
-              .run(data.name, data.email, data.phone, hash).lastInsertRowid,
-          );
-        } catch (error) {
-          if (uniqueConstraint(error))
-            throw new HttpError(409, 'E-mail ou telefone já cadastrado como cliente.');
-          throw error;
-        }
-        return {
-          token: createSession(db, 'client_sessions', id, clock),
-          payload: safeClient(db.prepare('SELECT * FROM client_accounts WHERE id=?').get(id)),
-        };
-      });
-      return respondWithSession(res, 'agenda_client_session', result.token, result.payload, 201);
+    me: async (req) => service.me(req.auth.user.id),
+    updateMe: async (req) => service.updateMe(req.auth.user.id, req.valid.body),
+    csrf: async (req, res) => {
+      const csrfToken = randomBytes(24).toString('base64url');
+      res.cookie(CSRF_COOKIE, csrfToken, { ...cookieOptions(ctx.config), httpOnly: false, maxAge: ctx.config.sessionTtlMs });
+      return { csrfToken };
     },
-
-    async loginClient(req, res) {
-      const data = validateLogin(req.body);
-      const row = db.prepare('SELECT * FROM client_accounts WHERE email=?').get(data.email);
-      if (!row || !(await validPassword(data.password, row.password)))
-        throw new HttpError(401, 'E-mail ou senha incorretos.');
-      const result = transaction(db, () => {
-        const current = db.prepare('SELECT * FROM client_accounts WHERE id=?').get(row.id);
-        if (!current || current.password !== row.password)
-          throw new HttpError(401, 'E-mail ou senha incorretos.');
-        return {
-          token: createSession(db, 'client_sessions', current.id, clock),
-          payload: safeClient(current),
-        };
-      });
-      return respondWithSession(res, 'agenda_client_session', result.token, result.payload);
+    sessions: async (req) =>
+      (await service.listSessions(req.auth.user.id)).map((s) => ({ ...s, current: s.id === req.auth.session.id })),
+    revokeSession: async (req, res) => {
+      await service.revokeSession(req.auth.user.id, req.valid.params.id, meta(req));
+      if (req.valid.params.id === req.auth.session.id) clearCookies(res);
+      res.status(204);
     },
-
-    meClient(req, res) {
-      return res.json(safeClient(requireClient(db, req)));
+    forgot: async (req, res) => {
+      await service.forgotPassword(req.valid.body, meta(req));
+      res.status(202);
+      return { message: 'Se este e-mail estiver cadastrado, enviaremos um link de recuperação.' };
     },
-
-    logoutClient(req, res) {
-      transaction(db, () =>
-        db
-          .prepare('DELETE FROM client_sessions WHERE token=?')
-          .run(digest(cookie(req, 'agenda_client_session'))),
-      );
-      res.clearCookie('agenda_client_session', cookieOptions());
-      return res.json({ ok: true });
+    reset: async (req) => {
+      await service.resetPassword(req.valid.body, meta(req));
+      return { ok: true };
     },
-
-    recover(req, res) {
-      const data = validateRecovery(req.body);
-      transaction(db, () => {
-        const row = db.prepare('SELECT * FROM professionals WHERE email=?').get(data.email);
-        if (!row) return;
-        const token = randomToken();
-        const current = now(clock);
-        db.prepare('DELETE FROM resets WHERE professional_id=?').run(row.id);
-        db.prepare('INSERT INTO resets VALUES(?,?,?)').run(
-          digest(token),
-          row.id,
-          stamp(new Date(current.getTime() + 30 * 60 * 1000)),
-        );
-        const url = `${publicUrl.replace(/\/$/, '')}/redefinir/${token}`;
-        db.prepare(
-          'INSERT INTO notifications(professional_id,recipient,subject,body,created) VALUES(?,?,?,?,?)',
-        ).run(
-          row.id,
-          row.email,
-          'Recuperar acesso • Agenda Fácil',
-          `Redefina sua senha em até 30 minutos:\n${url}\nSe não foi você, ignore esta mensagem.`,
-          stamp(current),
-        );
-      });
-      return res.json({
-        message: 'Se este e-mail estiver cadastrado, enviaremos um link de recuperação.',
-      });
+    changePassword: async (req) => {
+      await service.changePassword(req.auth, req.valid.body, meta(req));
+      return { ok: true };
     },
-
-    async reset(req, res) {
-      const data = validateReset(req.body);
-      const tokenHash = digest(data.token);
-      const lookup = () =>
-        db
-          .prepare('SELECT * FROM resets WHERE token=? AND expires>?')
-          .get(tokenHash, stamp(now(clock)));
-      if (!lookup()) throw new HttpError(400, 'Link inválido ou expirado. Solicite outro.');
-      const hash = await bcrypt.hash(data.password, 12);
-      transaction(db, () => {
-        const row = lookup();
-        if (!row) throw new HttpError(400, 'Link inválido ou expirado. Solicite outro.');
-        db.prepare('UPDATE professionals SET password=? WHERE id=?').run(hash, row.professional_id);
-        db.prepare('DELETE FROM sessions WHERE professional_id=?').run(row.professional_id);
-        db.prepare('DELETE FROM resets WHERE professional_id=?').run(row.professional_id);
-      });
-      return res.json({ ok: true });
+    verifyEmail: async (req) => {
+      await service.verifyEmail(req.valid.body, meta(req));
+      return { ok: true };
+    },
+    resendVerification: async (req, res) => {
+      await service.resendVerification(req.auth.user.id);
+      res.status(202);
+      return { message: 'Se o e-mail ainda não foi confirmado, enviaremos um novo link.' };
+    },
+    google: async (req, res) => {
+      const { clientType, ...body } = req.valid.body;
+      return startSession(req, res, await service.googleLogin(body, meta(req)), clientType);
+    },
+    googleLinkConfirm: async (req) => {
+      await service.confirmGoogleLink(req.valid.body, meta(req));
+      return { ok: true };
+    },
+    googleLink: async (req) => {
+      await service.linkGoogle(req.auth, req.valid.body, meta(req));
+      return { ok: true };
+    },
+    deactivate: async (req, res) => {
+      await service.deactivate(req.auth, req.valid.body, meta(req));
+      clearCookies(res);
+      return { ok: true };
     },
   };
 }

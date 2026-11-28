@@ -1,194 +1,109 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDatabase, transaction } from '../src/config/database.js';
-import { defaultSchedule } from '../src/models/booking.js';
-import { seed } from '../src/models/seed.js';
-import { processNotifications } from '../src/models/notifications.js';
-import { application, fixture, booking, expectStatus, FIXED } from './helpers.js';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import bcrypt from 'bcryptjs';
+import { importSqlite } from '../src/database/importSqlite.js';
+import { application, expectStatus } from './helpers.js';
 
-const clock = () => new Date(FIXED);
+const LEGACY_SCHEMA = `
+  CREATE TABLE professionals (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL,
+    phone TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, business TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', photo TEXT NOT NULL DEFAULT '',
+    auto_approve INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Beleza e cuidados', city TEXT NOT NULL DEFAULT '');
+  CREATE TABLE sessions (token TEXT PRIMARY KEY, professional_id INTEGER, expires TEXT NOT NULL);
+  CREATE TABLE client_accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, phone TEXT UNIQUE NOT NULL, password TEXT NOT NULL);
+  CREATE TABLE services (id INTEGER PRIMARY KEY, professional_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+    duration INTEGER NOT NULL, price INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, color TEXT NOT NULL DEFAULT 'sage');
+  CREATE TABLE clients (id INTEGER PRIMARY KEY, professional_id INTEGER NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL,
+    history_token TEXT NOT NULL UNIQUE, UNIQUE(professional_id,email), UNIQUE(professional_id,phone));
+  CREATE TABLE appointments (id INTEGER PRIMARY KEY, professional_id INTEGER NOT NULL, client_id INTEGER NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
+    services TEXT NOT NULL, total INTEGER NOT NULL, status TEXT NOT NULL, token TEXT NOT NULL UNIQUE, notes TEXT NOT NULL DEFAULT '',
+    created TEXT NOT NULL, reminded INTEGER NOT NULL DEFAULT 0, account_id INTEGER);
+  CREATE TABLE blocks (id INTEGER PRIMARY KEY, professional_id INTEGER NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, reason TEXT NOT NULL);
+  CREATE TABLE notifications (id INTEGER PRIMARY KEY, professional_id INTEGER NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued', created TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
+`;
+const SCHEDULE = JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ enabled: i < 6, start: '09:00', end: '18:00', has_break: true, break_start: '12:00', break_end: '13:00' })));
+const SNAPSHOT = JSON.stringify([{ id: 7, name: 'Consulta', duration: 60, price: 100, color: 'sage' }]);
 
-test('legacy SQLite migration preserves profiles, guest reservations, and Python bcrypt logins', async (t) => {
+async function legacyDatabase(directory, { overlap = false } = {}) {
+  const file = join(directory, 'legacy.sqlite3');
+  const db = new DatabaseSync(file);
+  db.exec(LEGACY_SCHEMA);
+  const h1 = await bcrypt.hash('Agenda@123', 4);
+  const h2 = await bcrypt.hash('Cliente@123', 4);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  run('INSERT INTO professionals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', 5, 'Marina Almeida', 'marina@example.com', h1, '11987654321', 'studio-marina', 'Studio Marina', 'Bio', '', 1, SCHEDULE, 'Estética', 'São Paulo');
+  run('INSERT INTO professionals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', 9, 'Caio Moreira', 'caio@example.com', h1, '11987770000', 'caio-barbearia', 'Caio Barbearia', '', '', 0, SCHEDULE, 'Barbearia', 'Campinas');
+  run('INSERT INTO client_accounts VALUES (?,?,?,?,?)', 3, 'Ana Carolina', 'ana@example.com', '11999998888', h2);
+  run('INSERT INTO client_accounts VALUES (?,?,?,?,?)', 4, 'Marina Almeida', 'MARINA@example.com', '11987654321', h1);
+  run('INSERT INTO services VALUES (?,?,?,?,?,?,?,?)', 7, 5, 'Consulta', 'Atendimento inicial', 60, 10000, 1, 'sage');
+  run('INSERT INTO services VALUES (?,?,?,?,?,?,?,?)', 8, 9, 'Corte', 'Corte masculino', 45, 7500, 1, 'blue');
+  run('INSERT INTO clients VALUES (?,?,?,?,?,?)', 11, 5, 'Ana Carolina', 'ana@example.com', '11999998888', 'hist-token-ana');
+  run('INSERT INTO appointments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', 21, 5, 11, '2026-10-06T10:00:00-03:00', '2026-10-06T11:00:00-03:00', SNAPSHOT, 10000, 'completed', 'tok-21', '', '2026-10-01T09:00:00-03:00', 1, 3);
+  run('INSERT INTO appointments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', 22, 5, 11, overlap ? '2026-10-06T10:30:00-03:00' : '2026-10-06T14:00:00-03:00', overlap ? '2026-10-06T11:30:00-03:00' : '2026-10-06T15:00:00-03:00', SNAPSHOT, 10000, 'confirmed', 'tok-22', 'obs', '2026-10-01T09:05:00-03:00', 0, null);
+  run('INSERT INTO blocks VALUES (?,?,?,?,?)', 31, 5, '2026-10-07T09:00:00-03:00', '2026-10-07T10:00:00-03:00', 'Descanso');
+  run('INSERT INTO notifications VALUES (?,?,?,?,?,?,?,?,?)', 41, 5, 'ana@example.com', 'Confirmado', 'Corpo', 'local', '2026-10-01T09:00:00-03:00', 1, '');
+  db.close();
+  return file;
+}
+
+test('importação SQLite -> PostgreSQL preserva ids, hashes e relacionamentos e valida contagens', async (t) => {
+  const s = await application(t);
   const directory = await mkdtemp(join(tmpdir(), 'agenda-legacy-'));
-  const databasePath = join(directory, 'legacy.sqlite3');
-  const legacy = new DatabaseSync(databasePath);
-  legacy.exec(`
-    CREATE TABLE professionals (id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,phone TEXT NOT NULL,slug TEXT UNIQUE NOT NULL,business TEXT NOT NULL,bio TEXT NOT NULL DEFAULT '',photo TEXT NOT NULL DEFAULT '',auto_approve INTEGER NOT NULL DEFAULT 1,schedule TEXT NOT NULL);
-    CREATE TABLE clients (id INTEGER PRIMARY KEY,professional_id INTEGER NOT NULL REFERENCES professionals(id),name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL,history_token TEXT NOT NULL UNIQUE,UNIQUE(professional_id,email),UNIQUE(professional_id,phone));
-    CREATE TABLE appointments (id INTEGER PRIMARY KEY,professional_id INTEGER NOT NULL REFERENCES professionals(id),client_id INTEGER NOT NULL REFERENCES clients(id),start TEXT NOT NULL,end TEXT NOT NULL,services TEXT NOT NULL,total INTEGER NOT NULL,status TEXT NOT NULL,token TEXT NOT NULL UNIQUE,notes TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,reminded INTEGER NOT NULL DEFAULT 0);
-  `);
-  // Produced by Python bcrypt in the pre-migration regression fixture for Agenda@123.
-  const pythonPassword = '$2b$12$QVCegAWlHWDGxYe/aNvHhO0gmukklYtEi8hXsvW/qr7OjKkRxJOF.';
-  legacy
-    .prepare(
-      'INSERT INTO professionals(name,email,password,phone,slug,business,schedule) VALUES(?,?,?,?,?,?,?)',
-    )
-    .run(
-      'Existing',
-      'existing@example.com',
-      pythonPassword,
-      '11988880000',
-      'existing-studio',
-      'Existing Studio',
-      JSON.stringify(defaultSchedule()),
-    );
-  legacy
-    .prepare(
-      'INSERT INTO clients(professional_id,name,email,phone,history_token) VALUES(1,?,?,?,?)',
-    )
-    .run('Guest', 'guest@example.com', '11988881111', 'history-legacy');
-  legacy
-    .prepare(
-      'INSERT INTO appointments(professional_id,client_id,start,end,services,total,status,token,created) VALUES(1,1,?,?,?,?,?,?,?)',
-    )
-    .run(
-      '2026-10-05T10:00:00-03:00',
-      '2026-10-05T11:00:00-03:00',
-      '[]',
-      10000,
-      'confirmed',
-      'legacy-token',
-      '2026-10-01T08:00:00-03:00',
-    );
-  legacy.close();
-  // Initialization may run on every process start; exercising it twice checks idempotence.
-  openDatabase(databasePath).close();
-  const { app, client } = await application(t, { databasePath });
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const professional = app.locals.db.prepare('SELECT * FROM professionals').get();
-  assert.equal(professional.name, 'Existing');
-  assert.equal(professional.password, pythonPassword);
-  assert.equal(professional.category, 'Beleza e cuidados');
-  assert.equal(professional.city, '');
-  const appointment = app.locals.db.prepare('SELECT * FROM appointments').get();
-  assert.equal(appointment.token, 'legacy-token');
-  assert.equal(appointment.account_id, null);
-  expectStatus(
-    await client.post('/api/auth/login', { email: 'existing@example.com', password: 'Agenda@123' }),
-    200,
-  );
-  assert.equal(expectStatus(await client.get('/api/appointments'), 200)[0].id, appointment.id);
-  assert.equal(
-    expectStatus(await client.get('/api/history/history-legacy'), 200).appointments[0].token,
-    'legacy-token',
-  );
+  const file = await legacyDatabase(directory);
+  const report = await importSqlite(s.db, file);
+
+  assert.deepEqual(report.counts.providers, { source: 2, target: 2 });
+  assert.deepEqual(report.counts.users, { source: 3, target: 3 }, '2 profissionais + 2 contas - 1 e-mail em comum');
+  assert.equal(report.merged.length, 1);
+  assert.equal(report.merged[0].sameHash, true);
+  assert.deepEqual((await s.db.many('SELECT id FROM providers ORDER BY id')).map((r) => r.id), [5, 9]);
+  assert.deepEqual((await s.db.many('SELECT id FROM appointments ORDER BY id')).map((r) => r.id), [21, 22]);
+  const a21 = await s.db.one('SELECT a.*, u.email AS customer FROM appointments a JOIN users u ON u.id=a.customer_user_id WHERE a.id=21');
+  assert.equal(a21.customer, 'ana@example.com');
+  assert.equal(a21.total_cents, 10000);
+  assert.equal(new Date(a21.starts_at).toISOString(), '2026-10-06T13:00:00.000Z');
+  assert.equal((await s.db.one('SELECT customer_user_id FROM appointments WHERE id=22')).customer_user_id, null);
+  const hash = (await s.db.one("SELECT password_hash, password_algo FROM users WHERE email='caio@example.com'"));
+  assert.equal(hash.password_algo, 'bcrypt');
+  assert.match(hash.password_hash, /^\$2/);
+  // novos registros continuam após o maior id importado
+  const next = await s.db.one("INSERT INTO services(provider_id,name,duration_minutes,price_cents) VALUES (5,'Novo',30,100) RETURNING id");
+  assert.equal(next.id, 9);
+
+  // API legada funciona com os dados migrados: login com o hash bcrypt original
+  const c = s.newClient();
+  const me = expectStatus(await c.post('/api/auth/login', { email: 'marina@example.com', password: 'Agenda@123' }), 200);
+  assert.equal(me.id, 5);
+  assert.equal(me.business, 'Studio Marina');
+  assert.equal((await s.db.one("SELECT password_algo FROM users WHERE email='marina@example.com'")).password_algo, 'scrypt', 'hash migrado no 1º login');
+  assert.equal(expectStatus(await c.get('/api/appointments'), 200).length, 2);
+  assert.equal(expectStatus(await c.get('/api/clients'), 200)[0].spent, 100);
+  assert.equal(expectStatus(await c.get('/api/blocks'), 200).length, 1);
+  assert.equal(expectStatus(await s.newClient().get('/api/history/hist-token-ana'), 200).appointments.length, 1);
+  const cliente = s.newClient();
+  expectStatus(await cliente.post('/api/client/auth/login', { email: 'ana@example.com', password: 'Cliente@123' }), 200);
+  assert.equal(expectStatus(await cliente.get('/api/client/bookings'), 200).length, 1);
+  assert.equal(expectStatus(await s.newClient().get('/api/public/caio-barbearia'), 200).profile.auto_approve, false);
 });
 
-test('demo seeding is idempotent, preserves edits, and creates independently owned client reservations', async (t) => {
-  const { app, client } = await application(t);
-  const db = app.locals.db;
-  seed(db, { clock });
-  db.prepare(
-    "UPDATE professionals SET business='My edited studio' WHERE email='demo@agendafacil.com'",
-  ).run();
-  const tables = ['professionals', 'services', 'clients', 'appointments', 'client_accounts'];
-  const counts = () =>
-    Object.fromEntries(
-      tables.map((table) => [
-        table,
-        db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count,
-      ]),
-    );
-  const first = counts();
-  seed(db, { clock });
-  assert.deepEqual(counts(), first);
-  assert.equal(
-    db.prepare("SELECT business FROM professionals WHERE email='demo@agendafacil.com'").get()
-      .business,
-    'My edited studio',
-  );
-  assert.equal(expectStatus(await client.get('/api/explore'), 200).professionals.length, 6);
-  expectStatus(
-    await client.post('/api/client/auth/login', {
-      email: 'cliente@agendafacil.com',
-      password: 'Cliente@123',
-    }),
-    200,
-  );
-  const bookings = expectStatus(await client.get('/api/client/bookings'), 200);
-  assert.equal(bookings.length, 3);
-  assert.deepEqual(
-    new Set(bookings.map((row) => row.status)),
-    new Set(['confirmed', 'pending', 'completed']),
-  );
-  assert.ok(bookings.every((row) => row.client_email === 'cliente@agendafacil.com'));
-});
+test('importação recusa destino não vazio e é atômica (falha não deixa dados parciais)', async (t) => {
+  const s = await application(t);
+  const directory = await mkdtemp(join(tmpdir(), 'agenda-legacy-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bad = await legacyDatabase(directory, { overlap: true });
+  await assert.rejects(importSqlite(s.db, bad), (e) => e.code === '23P01');
+  assert.equal((await s.db.one('SELECT count(*)::int n FROM users')).n, 0);
+  assert.equal((await s.db.one('SELECT count(*)::int n FROM providers')).n, 0);
 
-test('demo seeding never overwrites or adds demo appointments to a user-owned professional slug', async (t) => {
-  const { app, client, professional, service } = await fixture(t);
-  seed(app.locals.db, { clock });
-  assert.deepEqual(expectStatus(await client.get('/api/auth/me'), 200), professional);
-  assert.deepEqual(expectStatus(await client.get('/api/services'), 200), [service]);
-  assert.deepEqual(expectStatus(await client.get('/api/appointments'), 200), []);
-  assert.equal(expectStatus(await client.get('/api/explore'), 200).professionals.length, 6);
-  expectStatus(
-    await client.post('/api/client/auth/login', {
-      email: 'cliente@agendafacil.com',
-      password: 'Cliente@123',
-    }),
-    200,
-  );
-  assert.deepEqual(
-    new Set(expectStatus(await client.get('/api/client/bookings'), 200).map((row) => row.slug)),
-    new Set(['casa-aurora', 'caio-barbearia']),
-  );
-});
-
-test('notification processing queues reminders once and records local delivery without SMTP', async (t) => {
-  const { app, client, service } = await fixture(t);
-  expectStatus(await client.post('/api/public/studio-marina/bookings', booking(service)), 201);
-  const smtpHost = process.env.SMTP_HOST;
-  delete process.env.SMTP_HOST;
-  try {
-    await processNotifications(app.locals.db, { clock });
-    const first = expectStatus(await client.get('/api/notifications'), 200);
-    assert.equal(first.length, 4);
-    assert.ok(first.every((row) => row.status === 'local' && row.attempts === 1));
-    await processNotifications(app.locals.db, { clock });
-    assert.deepEqual(expectStatus(await client.get('/api/notifications'), 200), first);
-    assert.equal(app.locals.db.prepare('SELECT reminded FROM appointments').get().reminded, 1);
-  } finally {
-    if (smtpHost === undefined) delete process.env.SMTP_HOST;
-    else process.env.SMTP_HOST = smtpHost;
-  }
-});
-
-test('transactions roll back errors and reject asynchronous callbacks without committing partial writes', () => {
-  const db = openDatabase(':memory:');
-  try {
-    assert.throws(
-      () =>
-        transaction(db, () => {
-          db.prepare('INSERT INTO client_accounts(name,email,phone,password) VALUES(?,?,?,?)').run(
-            'Test',
-            'test@example.com',
-            '11999998888',
-            'hash',
-          );
-          throw new Error('abort');
-        }),
-      /abort/,
-    );
-    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM client_accounts').get().count, 0);
-    assert.throws(
-      () =>
-        transaction(db, () => {
-          db.prepare('INSERT INTO client_accounts(name,email,phone,password) VALUES(?,?,?,?)').run(
-            'Test',
-            'test@example.com',
-            '11999998888',
-            'hash',
-          );
-          return Promise.resolve();
-        }),
-      /synchronous/,
-    );
-    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM client_accounts').get().count, 0);
-  } finally {
-    db.close();
-  }
+  const directory2 = await mkdtemp(join(tmpdir(), 'agenda-legacy-'));
+  t.after(() => rm(directory2, { recursive: true, force: true }));
+  const good = await legacyDatabase(directory2);
+  await importSqlite(s.db, good);
+  await assert.rejects(importSqlite(s.db, good), /recusada/);
+  assert.equal((await s.db.one('SELECT count(*)::int n FROM providers')).n, 2);
 });

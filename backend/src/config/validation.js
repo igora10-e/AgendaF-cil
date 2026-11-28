@@ -57,11 +57,12 @@ function contact(value) {
   const data = object(value);
   const name = text(data.name, 'o nome', { min: 2, max: 100 }).trim();
   if (Array.from(name).length < 2) invalid('Informe seu nome.');
+  if (/\p{Cc}/u.test(name)) invalid('O nome não pode conter quebras de linha ou caracteres de controle.');
   return { name, email: email(data.email), phone: normalizePhone(data.phone) };
 }
 
-function password(value, min = 8, enforceBytes = true) {
-  const result = text(value, 'a senha', { min, max: 72 });
+function password(value, min = 8, enforceBytes = true, max = 72) {
+  const result = text(value, 'a senha', { min, max });
   if (enforceBytes && Buffer.byteLength(result, 'utf8') > 72)
     invalid('A senha deve ter até 72 bytes.');
   return result;
@@ -119,7 +120,7 @@ export function validateLogin(value) {
   const data = object(value);
   return {
     email: email(data.email),
-    password: password(data.password, 1, false),
+    password: password(data.password, 1, false, 128),
   };
 }
 
