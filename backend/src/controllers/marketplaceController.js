@@ -15,6 +15,15 @@ export function createMarketplaceController({ requests, reviews }) {
     cancelRequest: (req) => requests.cancel(user(req), req.valid.params.id, meta(req)),
     opportunities: async (req) => page(await requests.opportunities(user(req), req.valid.query), req.valid.query),
     opportunity: (req) => requests.opportunityDetail(user(req), req.valid.params.id, req.valid.query.providerId),
+    opportunityPhoto: async (req, res) => {
+      const { file, buffer } = await requests.opportunityPhoto(req.auth, req.valid.params.id, req.valid.query.providerId);
+      res.set({
+        'Content-Type': file.mime_type,
+        'Cache-Control': 'private, no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+      });
+      res.send(buffer);
+    },
     propose: async (req, res) => {
       res.status(201);
       return requests.propose(user(req), req.valid.params.id, req.valid.body, meta(req));

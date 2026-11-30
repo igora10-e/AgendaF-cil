@@ -49,4 +49,4 @@ Preparado para busca geográfica: `service_areas` já guarda `latitude/longitude
 `GET /me/favorites` · `PUT /me/favorites/:providerId` · `DELETE /me/favorites/:providerId` (204). Ambos idempotentes.
 
 ### 10. Verificação
-`POST /providers/:id/verification` `{ documentType: identity|cnpj|address_proof|certificate, fileId }` (somente o dono; arquivo `purpose=verification_document`) → `status: pending`. `GET …/verification` → `{ verified, verifiedAt, requests[] }`. O selo `verified` só é concedido por aprovação administrativa.
+`POST /providers/:id/verification` `{ documentType: identity|cnh|cnpj|address_proof|certificate, fileId }` (somente o dono; arquivo `purpose=verification_document`) → `status: pending`. `cnh` representa a Carteira Nacional de Habilitação e segue a mesma análise administrativa dos demais documentos. `GET …/verification` → `{ verified, verifiedAt, requests[] }`. O selo `verified` só é concedido por aprovação administrativa.

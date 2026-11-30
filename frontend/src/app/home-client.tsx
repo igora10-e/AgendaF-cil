@@ -398,9 +398,10 @@ export default function Home({
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 
             {filtered.map(({ name, category, icon: Icon, color }) => (
-              <article
+              <Link
                 key={name}
-                className="overflow-hidden rounded-[22px] border border-black/5 bg-white transition-shadow hover:shadow-md"
+                href={`/buscar?${new URLSearchParams({ q: name, ...(city.trim() ? { city: city.trim() } : {}) })}`}
+                className="block overflow-hidden rounded-[22px] border border-black/5 bg-white transition-shadow hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#115e59]"
               >
                 <div
                   className="flex aspect-[3/2] items-center justify-center"
@@ -410,12 +411,12 @@ export default function Home({
                 </div>
 
                 <div className="min-h-[100px] p-4">
-                  <h3 className="font-bold"><Link href={`/buscar?q=${encodeURIComponent(name)}`}>{name}</Link></h3>
+                  <h3 className="font-bold">{name}</h3>
                   <p className="mt-1 text-sm text-[#575757]">
                     {category}
                   </p>
                 </div>
-              </article>
+              </Link>
             ))}
 
           </div>

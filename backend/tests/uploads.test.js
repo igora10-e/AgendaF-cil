@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createLocalStorage } from '../src/utils/storage.js';
 import { sniffMime } from '../src/services/fileService.js';
+import { listMigrations } from '../src/database/migrate.js';
 import { application, errorCode, makeAdmin, ok, signUp } from './helpers.js';
 import { jpeg, makeProvider, pdf, png, upload } from './helpers.catalog.js';
 
@@ -121,4 +122,43 @@ test('remover arquivo limpa vínculos e some do disco', async (t) => {
   assert.equal(existsSync(join(s.ctx.config.storageDir, key)), false);
   assert.equal((await s.newClient().get(f.url)).status, 404);
   assert.equal((await s.db.one('SELECT avatar_file_id FROM providers WHERE id=$1', [p.provider.id])).avatar_file_id, null);
+});
+
+test('CNH: migração preserva verificações anteriores; upload privado e aprovação administrativa', async (t) => {
+  const s = await application(t);
+  const previous = await makeProvider(s);
+  const previousFile = ok(await upload(previous.client, 'verification_document', pdf(), 'application/pdf'), 201);
+  const previousRequest = ok(await previous.client.post(`/api/v1/providers/${previous.provider.id}/verification`, { documentType: 'identity', fileId: previousFile.id }), 201);
+  const snapshot = await s.db.one('SELECT * FROM verifications WHERE id=$1', [previousRequest.id]);
+  // Reproduz a restrição anterior somente no banco de teste em memória.
+  await s.db.exec("ALTER TABLE verifications DROP CONSTRAINT verifications_document_type_check; ALTER TABLE verifications ADD CONSTRAINT verifications_document_type_check CHECK (document_type IN ('identity', 'cnpj', 'address_proof', 'certificate'));");
+  const migration = (await listMigrations()).find((m) => m.name === '003_verification_cnh.sql');
+  await s.db.tx((db) => db.exec(migration.sql));
+  assert.deepEqual(await s.db.one('SELECT * FROM verifications WHERE id=$1', [previousRequest.id]), snapshot);
+
+  const admin = await signUp(s);
+  await makeAdmin(s, admin.user.id);
+  const other = await signUp(s);
+  for (const [content, mime, filename] of [[pdf(), 'application/pdf', 'cnh-teste.pdf'], [png(), 'image/png', 'cnh-teste.png']]) {
+    const owner = await makeProvider(s);
+    const file = ok(await upload(owner.client, 'verification_document', content, mime, { 'X-File-Name': filename }), 201);
+    assert.equal(file.visibility, 'private');
+    const request = ok(await owner.client.post(`/api/v1/providers/${owner.provider.id}/verification`, { documentType: 'cnh', fileId: file.id }), 201);
+    assert.equal(request.documentType, 'cnh');
+    assert.equal(request.status, 'pending');
+    assert.equal((await other.client.get(file.url)).status, 404);
+    assert.equal((await admin.client.get(file.url)).status, 200);
+    const pending = ok(await admin.client.get('/api/v1/admin/verifications'));
+    assert.equal(pending.find((v) => v.id === request.id).documentType, 'cnh');
+    assert.equal((await owner.client.post(`/api/v1/admin/verifications/${request.id}/decision`, { decision: 'approve' })).status, 403);
+    const decision = ok(await admin.client.post(`/api/v1/admin/verifications/${request.id}/decision`, { decision: 'approve' }));
+    assert.equal(decision.status, 'approved');
+    const status = ok(await owner.client.get(`/api/v1/providers/${owner.provider.id}/verification`));
+    assert.equal(status.verified, true);
+    assert.equal(status.requests[0].documentType, 'cnh');
+    assert.equal(status.requests[0].status, 'approved');
+    const saved = await s.db.one('SELECT document_type, status, reviewed_by FROM verifications WHERE id=$1', [request.id]);
+    assert.deepEqual(saved, { document_type: 'cnh', status: 'approved', reviewed_by: admin.user.id });
+  }
+  assert.deepEqual(await s.db.one('SELECT * FROM verifications WHERE id=$1', [previousRequest.id]), snapshot);
 });

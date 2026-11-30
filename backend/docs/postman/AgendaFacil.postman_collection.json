@@ -6235,7 +6235,7 @@
                 }
               ]
             },
-            "description": "Exige `providerId` de um perfil do qual o usuário é membro com permissão `requests`. Não expõe dados pessoais do cliente (apenas nome abreviado).\n\nAuth: user"
+            "description": "Exige `providerId` de um perfil ativo do qual o usuário é membro com permissão `requests`. Inclui o nome cadastrado do solicitante em `customerName`. CPF, telefone, e-mail e endereço residencial cadastrados ficam fora da resposta.\n\nAuth: user"
           },
           "response": []
         },
@@ -6276,7 +6276,49 @@
                 }
               ]
             },
-            "description": "Auth: user"
+            "description": "Aplica as regras de acesso da listagem. Inclui `customerName` e `customerPhotoUrl` (nulo quando não há foto de perfil cadastrada), além de `city` e `state` da solicitação.\n\nAuth: user"
+          },
+          "response": []
+        },
+        {
+          "name": "GET /v1/opportunities/{id}/requester-photo — Exibe a foto de perfil do solicitante",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bearer}}",
+                "disabled": true,
+                "description": "Habilite para clientes mobile (login com clientType: \"mobile\")."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/opportunities/:id/requester-photo",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "opportunities",
+                ":id",
+                "requester-photo"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "1"
+                }
+              ],
+              "query": [
+                {
+                  "key": "providerId",
+                  "value": "",
+                  "disabled": false
+                }
+              ]
+            },
+            "description": "Retorna a imagem com as mesmas permissões do detalhe. Retorna 404 se a oportunidade ou a foto estiver indisponível para esse perfil.\n\nAuth: user"
           },
           "response": []
         }

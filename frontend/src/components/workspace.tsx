@@ -10,7 +10,7 @@ import {
   CalendarDays,
   FileCheck2,
   Heart,
-  MessageSquare,
+  MessageCircle,
   Bell,
   Settings,
   BriefcaseBusiness,
@@ -26,7 +26,7 @@ import {
   FileText,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Provider, User } from "@/lib/types";
+import type { Conversation, Provider, User } from "@/lib/types";
 import { Action, Logo } from "./ui";
 
 type WorkspaceValue = {
@@ -50,7 +50,6 @@ const common = [
   ["/painel/contratos", "Contratações", FileCheck2],
   ["/painel/agenda", "Agendamentos", CalendarDays],
   ["/painel/favoritos", "Favoritos", Heart],
-  ["/painel/mensagens", "Mensagens", MessageSquare],
   ["/painel/notificacoes", "Notificações", Bell],
   ["/painel/configuracoes", "Minha conta", Settings],
 ] as const;
@@ -92,6 +91,26 @@ export function Workspace({
     queryFn: () => api<{ count: number }>("/notifications/unread-count"),
     refetchInterval: 30000,
   });
+  const messages = useQuery({
+    queryKey: ["conversations", "unread-count"],
+    queryFn: async ({ signal }) => {
+      let unread = 0;
+      let page = 1;
+      let totalPages = 1;
+      do {
+        const result = await api<Conversation[]>(
+          `/conversations?page=${page}&pageSize=100`,
+          { signal },
+        );
+        unread += result.data.reduce((sum, conversation) => sum + (conversation.unreadCount ?? 0), 0);
+        totalPages = result.meta?.totalPages ?? 1;
+        page += 1;
+      } while (page <= totalPages);
+      return unread;
+    },
+    refetchInterval: 30000,
+  });
+  const unreadMessages = messages.isError ? undefined : messages.data;
   const user = me.data.data;
   const provider =
     providers.data?.data.find((p) => p.id === selected) ??
@@ -166,10 +185,6 @@ export function Workspace({
             ))}
             {pro && (
               <>
-                <Link href="/painel/mensagens">
-                  <MessageSquare size={19} />
-                  Mensagens
-                </Link>
                 <Link href="/painel/notificacoes">
                   <Bell size={19} />
                   Notificações
@@ -227,6 +242,21 @@ export function Workspace({
                 <Bell size={21} />
                 {!!count.data?.data.count && (
                   <span>{count.data.data.count}</span>
+                )}
+              </Link>
+              <Link
+                href="/painel/mensagens"
+                className="chat-link"
+                aria-current={path === "/painel/mensagens" ? "page" : undefined}
+                aria-label={unreadMessages ? `Chat, ${unreadMessages} mensagens não lidas` : "Chat"}
+                onClick={() => setOpen(false)}
+              >
+                <MessageCircle size={21} aria-hidden="true" />
+                <span>Chat</span>
+                {!!unreadMessages && (
+                  <span className="chat-unread" aria-hidden="true">
+                    {unreadMessages > 99 ? "99+" : unreadMessages}
+                  </span>
                 )}
               </Link>
               <Link href="/painel/configuracoes" className="account-name">

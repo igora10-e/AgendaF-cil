@@ -1,7 +1,7 @@
 # Integração do Frontend — AgendaFácil API
 
 > **Arquivo gerado** por `npm run docs` (não edite à mão). Especificação completa: `docs/openapi.json` · Swagger (somente fora de produção): `GET /api/docs` · Postman: `docs/postman/AgendaFacil.postman_collection.json`.
-> Total: **173 endpoints**.
+> Total: **174 endpoints**.
 
 ## 1. Básico
 
@@ -169,7 +169,7 @@ Preparado para busca geográfica: `service_areas` já guarda `latitude/longitude
 `GET /me/favorites` · `PUT /me/favorites/:providerId` · `DELETE /me/favorites/:providerId` (204). Ambos idempotentes.
 
 ### 10. Verificação
-`POST /providers/:id/verification` `{ documentType: identity|cnpj|address_proof|certificate, fileId }` (somente o dono; arquivo `purpose=verification_document`) → `status: pending`. `GET …/verification` → `{ verified, verifiedAt, requests[] }`. O selo `verified` só é concedido por aprovação administrativa.
+`POST /providers/:id/verification` `{ documentType: identity|cnh|cnpj|address_proof|certificate, fileId }` (somente o dono; arquivo `purpose=verification_document`) → `status: pending`. `cnh` representa a Carteira Nacional de Habilitação e segue a mesma análise administrativa dos demais documentos. `GET …/verification` → `{ verified, verifiedAt, requests[] }`. O selo `verified` só é concedido por aprovação administrativa.
 
 ---
 
@@ -179,7 +179,7 @@ Respostas v1: `{ data }` / `{ data, meta }`; erros `{ error: { code, message, de
 
 ## Fluxo
 1. **Cliente** `POST /api/v1/requests` (201) — `title`, `description`, `categoryId`, `city`, `state` (UF), `region?`, `modality` (`presential|remote|home`), `desiredDate?` (AAAA-MM-DD, não passado), `budgetMinCents?`, `budgetMaxCents?`, `attachmentFileIds?` (arquivos próprios, `purpose=request_attachment`), `expiresInDays` (1–90, padrão 30). Até 50 prestadores compatíveis (serviço ativo na categoria + área/cidade, ou modalidade remota) são notificados.
-2. **Prestador** `GET /api/v1/opportunities?providerId=` (permissão de membro `requests`) e `GET /api/v1/opportunities/:id?providerId=`. Só solicitações `open` e não expiradas; cliente aparece como nome abreviado ("Maria L.").
+2. **Prestador** `GET /api/v1/opportunities?providerId=` e `GET /api/v1/opportunities/:id?providerId=` exigem vínculo ativo com o perfil e permissão `requests`. Só retornam solicitações abertas, não expiradas e compatíveis. Ambos incluem o nome cadastrado do solicitante em `customerName` e a localização da solicitação em `city` e `state`. O detalhe inclui `customerPhotoUrl` quando o solicitante tem foto de perfil, ou `null` caso contrário. A rota da foto exige o mesmo acesso do detalhe. CPF, telefone, e-mail e endereço residencial da conta ficam fora dessas respostas.
 3. **Prestador** `POST /api/v1/requests/:id/proposals` (201, permissão `proposals`): `providerId`, `priceCents`, `executionDays`, `conditions?`, `validUntil?` (padrão +7 dias, máx. 90). Uma proposta ativa por prestador (`PROPOSAL_EXISTS`). Edição: `PATCH /api/v1/proposals/:id` (apenas `sent`, grava histórico). Retirar: `POST /api/v1/proposals/:id/withdraw`. Lista do prestador: `GET /api/v1/proposals?providerId=`.
 4. **Cliente** compara `GET /api/v1/requests/:id/proposals` (ordenadas por preço, com reputação do prestador) e `POST /api/v1/proposals/:id/accept` ou `/reject`.
    Aceite é atômico: demais propostas viram `rejected`, solicitação `awarded`, contrato criado. Aceites simultâneos: um sucesso, o outro `409 REQUEST_CLOSED`.
@@ -318,7 +318,7 @@ Produção: a interface `put/get/delete/exists` (`src/utils/storage.js`) permite
 | `reports` | `target_type` | `review`, `provider`, `user`, `message`, `service`, `request` |
 | `reports` | `reason` | `spam`, `abuse`, `fraud`, `inappropriate`, `fake_review`, `other` |
 | `reports` | `status` | `open`, `reviewing`, `resolved`, `dismissed` |
-| `verifications` | `document_type` | `identity`, `cnpj`, `address_proof`, `certificate` |
+| `verifications` | `document_type` | `identity`, `cnh`, `cnpj`, `address_proof`, `certificate` |
 | `verifications` | `status` | `pending`, `approved`, `rejected` |
 | `financial_entries` | `status` | `pending`, `received`, `cancelled` |
 | `consents` | `purpose` | `terms`, `privacy_policy`, `marketing_email`, `push_notifications` |
@@ -556,6 +556,7 @@ Produção: a interface `put/get/delete/exists` (`src/utils/storage.js`) permite
 | POST | `/api/v1/requests/{id}/cancel` | Solicitações de orçamento | user | Cancela solicitação aberta (open → cancelled) |
 | GET | `/api/v1/opportunities` | Solicitações de orçamento | user | Oportunidades para um prestador (solicitações abertas compatíveis) |
 | GET | `/api/v1/opportunities/{id}` | Solicitações de orçamento | user | Detalhe de uma oportunidade |
+| GET | `/api/v1/opportunities/{id}/requester-photo` | Solicitações de orçamento | user | Exibe a foto de perfil do solicitante |
 | POST | `/api/v1/requests/{id}/proposals` | Propostas | user | Envia proposta comercial |
 | GET | `/api/v1/requests/{id}/proposals` | Propostas | user | Cliente compara as propostas recebidas |
 | GET | `/api/v1/proposals` | Propostas | user | Propostas enviadas por um prestador |
@@ -2383,7 +2384,7 @@ O selo só é concedido por aprovação administrativa.
 
 | Campo | Tipo | Obrigatório | Regras |
 |---|---|---|---|
-| `documentType` | string | sim | valores: `identity`, `cnpj`, `address_proof`, `certificate` |
+| `documentType` | string | sim | valores: `identity`, `cnh`, `cnpj`, `address_proof`, `certificate` |
 | `fileId` | string | sim | formato uuid; padrão `^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$` |
 
 ```json
@@ -3030,7 +3031,7 @@ Propostas enviadas são recusadas. Para encerrar após aceite use o cancelamento
 #### `GET /api/v1/opportunities`
 Oportunidades para um prestador (solicitações abertas compatíveis)
 
-Exige `providerId` de um perfil do qual o usuário é membro com permissão `requests`. Não expõe dados pessoais do cliente (apenas nome abreviado).
+Exige `providerId` de um perfil ativo do qual o usuário é membro com permissão `requests`. Inclui o nome cadastrado do solicitante em `customerName`. CPF, telefone, e-mail e endereço residencial cadastrados ficam fora da resposta.
 - **Autenticação:** obrigatória
 - **Sucesso:** 200 · **Erros possíveis:** 400, 401, 403, 404, 409, 422, 429
 
@@ -3047,6 +3048,23 @@ Exige `providerId` de um perfil do qual o usuário é membro com permissão `req
 
 #### `GET /api/v1/opportunities/{id}`
 Detalhe de uma oportunidade
+
+Aplica as regras de acesso da listagem. Inclui `customerName` e `customerPhotoUrl` (nulo quando não há foto de perfil cadastrada), além de `city` e `state` da solicitação.
+- **Autenticação:** obrigatória
+- **Sucesso:** 200 · **Erros possíveis:** 400, 401, 403, 404, 409, 422, 429
+
+**Parâmetros**
+
+| Nome | Em | Obrigatório | Regras |
+|---|---|---|---|
+| `id` | path | sim | string |
+| `providerId` | query | sim | integer; 1 a 9007199254740991 |
+
+
+#### `GET /api/v1/opportunities/{id}/requester-photo`
+Exibe a foto de perfil do solicitante
+
+Retorna a imagem com as mesmas permissões do detalhe. Retorna 404 se a oportunidade ou a foto estiver indisponível para esse perfil.
 - **Autenticação:** obrigatória
 - **Sucesso:** 200 · **Erros possíveis:** 400, 401, 403, 404, 409, 422, 429
 

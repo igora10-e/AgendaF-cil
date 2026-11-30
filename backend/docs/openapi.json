@@ -12113,6 +12113,7 @@
                     "type": "string",
                     "enum": [
                       "identity",
+                      "cnh",
                       "cnpj",
                       "address_proof",
                       "certificate"
@@ -17201,7 +17202,7 @@
           "Solicitações de orçamento"
         ],
         "summary": "Oportunidades para um prestador (solicitações abertas compatíveis)",
-        "description": "Exige `providerId` de um perfil do qual o usuário é membro com permissão `requests`. Não expõe dados pessoais do cliente (apenas nome abreviado).",
+        "description": "Exige `providerId` de um perfil ativo do qual o usuário é membro com permissão `requests`. Inclui o nome cadastrado do solicitante em `customerName`. CPF, telefone, e-mail e endereço residencial cadastrados ficam fora da resposta.",
         "operationId": "get_api_v1_opportunities",
         "parameters": [
           {
@@ -17360,7 +17361,130 @@
           "Solicitações de orçamento"
         ],
         "summary": "Detalhe de uma oportunidade",
+        "description": "Aplica as regras de acesso da listagem. Inclui `customerName` e `customerPhotoUrl` (nulo quando não há foto de perfil cadastrada), além de `city` e `state` da solicitação.",
         "operationId": "get_api_v1_opportunities_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "providerId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-auth": "user",
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Envelope { data, meta? }"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Não encontrado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito de estado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validação falhou",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Limite de requisições excedido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opportunities/{id}/requester-photo": {
+      "get": {
+        "tags": [
+          "Solicitações de orçamento"
+        ],
+        "summary": "Exibe a foto de perfil do solicitante",
+        "description": "Retorna a imagem com as mesmas permissões do detalhe. Retorna 404 se a oportunidade ou a foto estiver indisponível para esse perfil.",
+        "operationId": "get_api_v1_opportunities_id_requester_photo",
         "parameters": [
           {
             "name": "id",

@@ -120,7 +120,7 @@ export const serviceBody = z
   .refine((d) => d.priceType === 'quote' || d.priceCents !== undefined, { path: ['priceCents'], message: 'Informe o preço (exceto sob orçamento).' });
 
 export const verificationBody = z
-  .object({ documentType: z.enum(['identity', 'cnpj', 'address_proof', 'certificate']), fileId: uuid })
+  .object({ documentType: z.enum(['identity', 'cnh', 'cnpj', 'address_proof', 'certificate']), fileId: uuid })
   .strict();
 
 export const searchQuery = pagination.extend({

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequestService } from '../src/services/requestService.js';
 import { application, errorCode, expectStatus, ok, signUp } from './helpers.js';
+import { upload } from './helpers.catalog.js';
 import { makeProvider, proposalBody, requestBody } from './helpers.marketplace.js';
 
 async function setup(t) {
@@ -52,26 +53,56 @@ test('validações da solicitação e anexos de terceiros', async (t) => {
   assert.equal(withFile.attachments.length, 1);
 });
 
-test('oportunidades: só compatíveis, sem dados pessoais, e notificação ao prestador', async (t) => {
+test('oportunidades: solicitante real para prestadores compatíveis, sem dados de contato', async (t) => {
   const { s, customer, pro } = await setup(t);
   const farAway = await makeProvider(s, { city: 'Recife', state: 'PE' });
   const otherCategory = await makeProvider(s, { categoryId: 2 });
   const req = ok(await customer.client.post('/api/v1/requests', requestBody()), 201);
-  const res = expectStatus(await pro.client.get(`/api/v1/opportunities?providerId=${pro.provider.id}`), 200);
+  const listPath = `/api/v1/opportunities?providerId=${pro.provider.id}`;
+  const detailPath = `/api/v1/opportunities/${req.id}?providerId=${pro.provider.id}`;
+  const res = expectStatus(await pro.client.get(listPath), 200);
   assert.equal(res.data.length, 1);
   assert.equal(res.data[0].id, req.id);
-  assert.equal(res.data[0].customerName, 'Maria L.');
-  const text = JSON.stringify(res.data);
-  assert.ok(!text.includes(customer.data.email) && !text.includes(customer.data.phone));
+  assert.equal(res.data[0].customerName, customer.user.name);
+  assert.equal(Object.hasOwn(res.data[0], 'customerPhotoUrl'), false);
+  const withoutPhoto = ok(await pro.client.get(detailPath));
+  assert.equal(withoutPhoto.customerName, customer.user.name);
+  assert.equal(withoutPhoto.customerPhotoUrl, null);
+  assert.equal(withoutPhoto.city, req.city);
+  assert.equal(withoutPhoto.state, req.state);
+
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/bkAAAAASUVORK5CYII=', 'base64');
+  const avatar = ok(await upload(customer.client, 'avatar', image), 201);
+  // A conta de cliente não tem formulário para vincular o avatar. Simula uma foto já cadastrada.
+  await s.db.query('UPDATE users SET avatar_file_id=$1 WHERE id=$2', [avatar.id, customer.user.id]);
+  const detail = ok(await pro.client.get(detailPath));
+  assert.equal(detail.customerPhotoUrl, `/api/v1/opportunities/${req.id}/requester-photo?providerId=${pro.provider.id}`);
+  const photo = await pro.client.get(detail.customerPhotoUrl);
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers.get('content-type'), 'image/png');
+  assert.equal(photo.headers.get('cache-control'), 'private, no-store');
+  for (const item of [res.data[0], detail]) {
+    assert.ok(!JSON.stringify(item).includes(customer.data.email));
+    assert.ok(!JSON.stringify(item).includes(customer.data.phone));
+    for (const field of ['email', 'phone', 'cpf', 'address', 'customerUserId', 'customerAvatarId'])
+      assert.equal(Object.hasOwn(item, field), false);
+  }
   for (const p of [farAway, otherCategory])
     assert.equal(expectStatus(await p.client.get(`/api/v1/opportunities?providerId=${p.provider.id}`), 200).data.length, 0);
   // usuário que não é membro do prestador
-  assert.equal(errorCode(await customer.client.get(`/api/v1/opportunities?providerId=${pro.provider.id}`), 404), 'NOT_FOUND');
-  assert.equal((await pro.client.get(`/api/v1/opportunities/${req.id}?providerId=${pro.provider.id}`)).status, 200);
+  for (const url of [listPath, detailPath, detail.customerPhotoUrl])
+    assert.equal(errorCode(await customer.client.get(url), 404), 'NOT_FOUND');
   assert.equal((await farAway.client.get(`/api/v1/opportunities/${req.id}?providerId=${farAway.provider.id}`)).status, 404);
+  assert.equal((await farAway.client.get(`/api/v1/opportunities/${req.id}/requester-photo?providerId=${farAway.provider.id}`)).status, 404);
+  assert.equal((await s.newClient().get(detail.customerPhotoUrl)).status, 401);
   const notes = ok(await pro.client.get('/api/v1/notifications?unread=true'));
   assert.equal(notes.filter((n) => n.type === 'request.new').length, 1);
   assert.equal((await s.db.one("SELECT count(*)::int n FROM outbox WHERE recipient=$1 AND subject LIKE '%Nova solicitação%'", [pro.user.email])).n, 1);
+  const proposal = ok(await pro.client.post(`/api/v1/requests/${req.id}/proposals`, proposalBody(pro.provider.id)), 201);
+  assert.equal(ok(await customer.client.get(`/api/v1/requests/${req.id}/proposals`))[0].id, proposal.id);
+  ok(await customer.client.post(`/api/v1/requests/${req.id}/cancel`));
+  assert.equal((await pro.client.get(detailPath)).status, 404);
+  assert.equal((await pro.client.get(detail.customerPhotoUrl)).status, 404);
 });
 
 test('propostas: envio, duplicidade, autoproposta, edição com histórico, retirada e idempotência', async (t) => {

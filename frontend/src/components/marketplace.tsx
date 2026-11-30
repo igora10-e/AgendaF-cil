@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -175,6 +176,7 @@ export function RequestRow({
         <p>
           {r.categoryName} · {r.city}, {r.state}
         </p>
+        {opportunity && r.customerName && <p>Solicitante: {r.customerName}</p>}
         <p>
           {r.description.slice(0, 140)}
           {r.description.length > 140 ? "…" : ""}
@@ -438,6 +440,45 @@ export function NewRequest() {
   );
 }
 
+function OpportunityRequester({
+  name,
+  photoUrl,
+  location,
+}: {
+  name: string;
+  photoUrl?: string | null;
+  location: string;
+}) {
+  const [failedPhoto, setFailedPhoto] = useState<string>();
+  return (
+    <section className="panel" aria-labelledby="opportunity-requester">
+      <h2 id="opportunity-requester">Solicitante</h2>
+      <div className="flex items-center gap-4">
+        {photoUrl && failedPhoto !== photoUrl ? (
+          <Image
+            className="avatar"
+            src={photoUrl}
+            width={66}
+            height={66}
+            alt=""
+            unoptimized
+            onError={() => setFailedPhoto(photoUrl)}
+          />
+        ) : (
+          <span className="avatar" aria-hidden="true">
+            {Array.from(name)[0]?.toLocaleUpperCase("pt-BR")}
+          </span>
+        )}
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <strong>{name}</strong>
+          <p className="muted text-sm">Cliente do AgendaFácil</p>
+          <p className="muted text-sm">{location}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function RequestDetail({
   id,
   opportunity = false,
@@ -473,6 +514,13 @@ export function RequestDetail({
         description={`Solicitação #${r.id} · ${r.city}, ${r.state}`}
         action={<Badge status={r.status} />}
       />
+      {opportunity && r.customerName && (
+        <OpportunityRequester
+          name={r.customerName}
+          photoUrl={r.customerPhotoUrl}
+          location={`${r.city}, ${r.state}`}
+        />
+      )}
       <div className="panel">
         <h2>O que precisa ser feito</h2>
         <p className="prose">{r.description}</p>

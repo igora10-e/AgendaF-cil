@@ -150,15 +150,17 @@ const collection = {
 writeFileSync(join(docs, 'postman', 'AgendaFacil.postman_collection.json'), `${JSON.stringify(collection, null, 2)}\n`);
 
 // ===== status por entidade (CHECK das migrações) =====
-const statusRows = [];
+const statusRows = new Map();
 const migrationsDir = join(src, 'database', 'migrations');
 for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
   let table = null;
   for (const line of readFileSync(join(migrationsDir, file), 'utf8').split(/\r?\n/)) {
-    const t = /CREATE TABLE (\w+)/.exec(line);
+    const t = /(?:CREATE|ALTER) TABLE (\w+)/.exec(line);
     if (t) table = t[1];
     const c = /^\s*(status|kind|price_type|modality|visibility|purpose|reason|target_type|document_type)\s+TEXT.*?CHECK \(\1 IN \(([^)]*)\)/.exec(line);
-    if (c && table) statusRows.push(`| \`${table}\` | \`${c[1]}\` | ${c[2].replace(/'/g, '`').replace(/\s+/g, ' ')} |`);
+    const altered = /ADD CONSTRAINT \w+ CHECK \((\w+) IN \(([^)]*)\)/.exec(line);
+    const constraint = c ?? altered;
+    if (constraint && table) statusRows.set(`${table}.${constraint[1]}`, `| \`${table}\` | \`${constraint[1]}\` | ${constraint[2].replace(/'/g, '`').replace(/\s+/g, ' ')} |`);
   }
 }
 
@@ -286,7 +288,7 @@ ${flows}
 
 | Tabela | Coluna | Valores |
 |---|---|---|
-${statusRows.join('\n')}
+${[...statusRows.values()].join('\n')}
 
 ## 6. Códigos de erro
 

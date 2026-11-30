@@ -754,6 +754,7 @@ function ProfileEditor() {
                 <Field label="Tipo de documento">
                   <select name="documentType">
                     <option value="identity">Identidade</option>
+                    <option value="cnh">CNH</option>
                     <option value="cnpj">CNPJ</option>
                     <option value="address_proof">
                       Comprovante de endereço

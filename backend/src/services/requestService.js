@@ -37,6 +37,12 @@ const compatible = (p) => `
             AND lower(sa.city) = lower(r.city) AND (sa.region = '' OR r.region = '' OR lower(sa.region) = lower(r.region)))
        OR EXISTS (SELECT 1 FROM providers pp WHERE pp.id = ${p} AND pp.state = r.state AND lower(pp.city) = lower(r.city)))`;
 
+const openOpportunity = (providerId, now) => `
+  r.status='open' AND r.expires_at > ${now}
+  AND NOT EXISTS (SELECT 1 FROM provider_members pm
+    WHERE pm.provider_id=${providerId} AND pm.user_id=r.customer_user_id AND pm.status='active')
+  AND ${compatible(providerId)}`;
+
 export function createRequestService(ctx) {
   const { db } = ctx;
 
@@ -62,13 +68,18 @@ export function createRequestService(ctx) {
     );
   }
 
-  async function providerFacing(q, requestId, providerId) {
-    return q.one(
-      `SELECT ${REQ_COLS}, u.name AS customer_name, r.customer_user_id
+  async function eligibleOpportunity(user, id, providerId) {
+    await activeProvider(db, user.id, providerId, 'requests');
+    const row = await db.one(
+      `SELECT ${REQ_COLS}, u.name AS "customerName", f.id AS "customerAvatarId"
        FROM service_requests r JOIN categories c ON c.id=r.category_id JOIN users u ON u.id=r.customer_user_id
-       WHERE r.id=$1 AND ${compatible('$2::bigint')}`,
-      [requestId, providerId],
+       LEFT JOIN files f ON f.id=u.avatar_file_id AND f.owner_user_id=u.id
+         AND f.purpose='avatar' AND f.deleted_at IS NULL AND f.mime_type IN ('image/png', 'image/jpeg', 'image/webp')
+       WHERE r.id=$1 AND ${openOpportunity('$2::bigint', '$3')}`,
+      [id, providerId, ctx.now()],
     );
+    if (!row) throw notFound('Oportunidade');
+    return row;
   }
 
   const service = {
@@ -173,33 +184,34 @@ export function createRequestService(ctx) {
     async opportunities(user, { providerId, categoryId, city, page, pageSize }) {
       await activeProvider(db, user.id, providerId, 'requests');
       const params = [providerId, ctx.now(), categoryId ?? null, city ?? null];
-      const where = `r.status='open' AND r.expires_at > $2 AND ($3::bigint IS NULL OR r.category_id=$3)
-        AND ($4::text IS NULL OR lower(r.city)=lower($4))
-        AND NOT EXISTS (SELECT 1 FROM provider_members pm WHERE pm.provider_id=$1 AND pm.user_id=r.customer_user_id AND pm.status='active')
-        AND ${compatible('$1::bigint')}`;
+      const where = `${openOpportunity('$1::bigint', '$2')}
+        AND ($3::bigint IS NULL OR r.category_id=$3)
+        AND ($4::text IS NULL OR lower(r.city)=lower($4))`;
       const total = (await db.one(`SELECT count(*)::int n FROM service_requests r WHERE ${where}`, params)).n;
       const rows = await db.many(
-        `SELECT ${REQ_COLS}, u.name AS customer_name,
+        `SELECT ${REQ_COLS}, u.name AS "customerName",
            EXISTS (SELECT 1 FROM proposals p WHERE p.request_id=r.id AND p.provider_id=$1 AND p.status IN ('sent','accepted')) AS "hasMyProposal"
          FROM service_requests r JOIN categories c ON c.id=r.category_id JOIN users u ON u.id=r.customer_user_id
          WHERE ${where} ORDER BY r.created_at DESC, r.id DESC LIMIT $5 OFFSET $6`,
         [...params, pageSize, offset({ page, pageSize })],
       );
-      return { rows: rows.map(({ customer_name, ...rest }) => ({ ...rest, customerName: abbreviate(customer_name) })), total };
+      return { rows, total };
     },
 
     async opportunityDetail(user, id, providerId) {
-      await activeProvider(db, user.id, providerId, 'requests');
-      const row = await providerFacing(db, id, providerId);
-      if (!row || row.status !== 'open' || new Date(row.expiresAt) <= ctx.now() || row.customer_user_id === user.id)
-        throw notFound('Oportunidade');
-      const { customer_name, customer_user_id, ...rest } = row;
-      rest.customerName = abbreviate(customer_name);
+      const { customerAvatarId, ...rest } = await eligibleOpportunity(user, id, providerId);
+      rest.customerPhotoUrl = customerAvatarId ? `/api/v1/opportunities/${id}/requester-photo?providerId=${providerId}` : null;
       rest.attachments = await db.many(
         `SELECT f.id, f.mime_type AS "mimeType" FROM request_attachments ra JOIN files f ON f.id=ra.file_id WHERE ra.request_id=$1`,
         [id],
       );
       return rest;
+    },
+
+    async opportunityPhoto(auth, id, providerId) {
+      const { customerAvatarId } = await eligibleOpportunity(auth.user, id, providerId);
+      if (!customerAvatarId) throw notFound('Foto do solicitante');
+      return ctx.services.files.read(auth, customerAvatarId);
     },
 
     // ===== Propostas =====
@@ -210,7 +222,7 @@ export function createRequestService(ctx) {
         if (!request) throw notFound('Solicitação');
         if (await isMemberOf(t, request.customer_user_id, data.providerId))
           throw new HttpError(403, 'Você não pode enviar proposta para a própria solicitação.', 'SELF_DEALING');
-        if (!(await providerFacing(t, requestId, data.providerId)))
+        if (!(await t.one(`SELECT 1 FROM service_requests r WHERE r.id=$1 AND ${compatible('$2::bigint')}`, [requestId, data.providerId])))
           throw new HttpError(403, 'Seu perfil não atende esta solicitação (categoria ou região).', 'NOT_ELIGIBLE');
         const now = ctx.now();
         if (request.status !== 'open' || request.expires_at <= now)

@@ -88,6 +88,7 @@ export type ServiceRequest = {
   createdAt: string;
   proposalCount?: number;
   customerName?: string;
+  customerPhotoUrl?: string | null;
   attachments?: { id: string; url: string }[];
 };
 export type Proposal = {
